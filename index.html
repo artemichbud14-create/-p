@@ -188,6 +188,31 @@
 <div id="mm-chat-feed"></div>
 <input id="mm-chat-input" maxlength="120" placeholder="Сообщение... Enter — отправить, Esc — закрыть" autocomplete="off">
 <div id="mm-tab"><h3>ИГРОКИ В КОМНАТЕ</h3><div id="mm-tab-list"></div></div>
+<!-- ===== MAIN MENU: open the server socket as early as possible, before three.js loads ===== -->
+<script>
+(function () {
+  try {
+    var q = new URLSearchParams(location.search);
+    var srv = q.get("server");
+    var url;
+    if (srv) {
+      srv = String(srv).trim();
+      if (/^wss?:\/\//i.test(srv)) url = srv;
+      else if (/^https?:\/\//i.test(srv)) url = srv.replace(/\/$/, "").replace(/^http/i, "ws") + "/ws";
+      else url = (location.protocol === "https:" ? "wss://" : "ws://") + srv.replace(/\/$/, "") + "/ws";
+    } else {
+      url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
+    }
+    window.__mmEarlyWsUrl = url;
+    window.__mmEarlyWs = new WebSocket(url);
+    setTimeout(function () {
+      try {
+        if (window.__mmEarlyWs) { window.__mmEarlyWs.close(); window.__mmEarlyWs = null; }
+      } catch (e2) {}
+    }, 30000);
+  } catch (e) {}
+})();
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/0.160.0/three.min.js"></script>
 <script>
 (function () {
@@ -1609,6 +1634,7 @@
   var mmWsUrl = null;
   var mmLite = false;
   var mmAutoRoom = null;
+  var mmLastRooms = null;
   function mmStorageGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
   function mmStorageSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
   function mmParseQS() {
@@ -1681,6 +1707,7 @@
     mmShow("mm-mp", true); mmShow("mm-lobby", false); mmShow("mm-pause", false);
     var inp = $("mm-room-name");
     if (inp && !inp.value) inp.value = "Комната " + mmNick;
+    if (mmLastRooms) mmRenderRooms(mmLastRooms);
     mmConnectWs();
     mmRequestRoomList();
     if (mmRoomListTimer) clearInterval(mmRoomListTimer);
@@ -1809,27 +1836,44 @@
   function mmConnectWs() {
     if (mmWs && (mmWs.readyState === 0 || mmWs.readyState === 1)) return;
     mmIntentionalClose = false;
+    var mmAdopted = false;
+    // reuse the socket that was opened before three.js finished loading
     try {
-      mmWs = new WebSocket(mmWsUrl);
-    } catch (e) {
-      var s = $("mm-mp-status"); if (s) s.textContent = "Нет соединения с сервером";
-      return;
+      if (window.__mmEarlyWs) {
+        if (window.__mmEarlyWsUrl === mmWsUrl) {
+          var est = window.__mmEarlyWs.readyState;
+          if (est === 0 || est === 1) { mmWs = window.__mmEarlyWs; mmAdopted = true; }
+        }
+        if (!mmAdopted) { try { window.__mmEarlyWs.close(); } catch (e2) {} }
+      }
+    } catch (e) {}
+    window.__mmEarlyWs = null;
+    if (!mmAdopted) {
+      try {
+        mmWs = new WebSocket(mmWsUrl);
+      } catch (e) {
+        var s = $("mm-mp-status"); if (s) s.textContent = "Нет соединения с сервером";
+        return;
+      }
     }
-    mmWs.onopen = function () {
+    var mmOnOpen = function () {
+      if (mmWsReady) return;
       mmWsReady = true;
       mmSend({ type: "hello", nick: mmNick, id: mmMyId });
-      if (mmMode === "mp") mmRequestRoomList();
+      mmRequestRoomList();
       var s2 = $("mm-mp-status"); if (s2) s2.textContent = "Подключено";
-      if (mmAutoRoom && mmMode === "mp") {
+      if (mmMode === "menu") mmFetchHealth();
+      if (mmAutoRoom) {
         var code = mmAutoRoom; mmAutoRoom = null;
         mmJoinRoom(code);
       }
     };
+    mmWs.onopen = mmOnOpen;
     mmWs.onmessage = function (ev) {
       var m = null;
       try { m = JSON.parse(ev.data); } catch (e) { return; }
       if (!m || !m.type) return;
-      if (m.type === "rooms") { mmRenderRooms(m.list || []); return; }
+      if (m.type === "rooms") { mmLastRooms = m.list || []; mmRenderRooms(mmLastRooms); return; }
       if (m.type === "room_ok") {
         mmRoom = { code: m.code, name: m.name, visibility: m.visibility, players: m.players || [], owner: m.owner };
         if (m.myId) mmMyId = m.myId;
@@ -1884,17 +1928,16 @@
       if (mmIntentionalClose) return;
       if (mmMode === "mp" || mmMode === "lobby" || mmMode === "mpgame") {
         var s3 = $("mm-mp-status"); if (s3) s3.textContent = "Отключено, переподключение...";
-        if (mmReconnectT) clearTimeout(mmReconnectT);
-        mmReconnectT = setTimeout(function () {
-          if (mmIntentionalClose) return;
-          if (mmMode === "mp" || mmMode === "lobby" || mmMode === "mpgame") {
-            mmConnectWs();
-            if (mmRoom && (mmMode === "lobby" || mmMode === "mpgame")) mmSend({ type: "room_join", code: mmRoom.code });
-          }
-        }, 2000);
       }
+      if (mmReconnectT) clearTimeout(mmReconnectT);
+      mmReconnectT = setTimeout(function () {
+        if (mmIntentionalClose) return;
+        mmConnectWs();
+        if (mmRoom && (mmMode === "lobby" || mmMode === "mpgame")) mmSend({ type: "room_join", code: mmRoom.code });
+      }, 300);
     };
     mmWs.onerror = function () { try { mmWs.close(); } catch (e) {} };
+    if (mmWs.readyState === 1) mmOnOpen();
   }
   function mmRenderRooms(list) {
     var box = $("mm-rooms-list");
@@ -2119,6 +2162,8 @@
       try { renderer.setPixelRatio(1); renderer.shadowMap.enabled = false; sun.castShadow = false; } catch (e) {}
     }
     mmGetNick();
+    // connect to the server right away, so the socket is already open when the menu paints
+    try { mmConnectWs(); } catch (e) {}
     var nickEl = $("mm-nick");
     if (nickEl) {
       nickEl.value = mmNick;
