@@ -204,6 +204,7 @@
       url = (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws";
     }
     window.__mmEarlyWsUrl = url;
+    try { window.__mmT0 = (window.performance && performance.now) ? performance.now() : Date.now(); } catch (e0) {}
     window.__mmEarlyWs = new WebSocket(url);
     setTimeout(function () {
       try {
@@ -1861,8 +1862,19 @@
       mmWsReady = true;
       mmSend({ type: "hello", nick: mmNick, id: mmMyId });
       mmRequestRoomList();
-      var s2 = $("mm-mp-status"); if (s2) s2.textContent = "Подключено";
-      if (mmMode === "menu") mmFetchHealth();
+      var ms = null;
+      try {
+        if (window.__mmT0) {
+          var nowT = (window.performance && performance.now) ? performance.now() : Date.now();
+          ms = Math.max(0, Math.round(nowT - window.__mmT0));
+        }
+      } catch (e3) {}
+      var s2 = $("mm-mp-status"); if (s2) s2.textContent = (ms === null) ? "Подключено" : ("Подключено · " + ms + " мс");
+      if (mmMode === "menu") {
+        var sm = $("mm-status");
+        if (sm && ms !== null) sm.textContent = "Сервер: подключено за " + ms + " мс";
+        mmFetchHealth();
+      }
       if (mmAutoRoom) {
         var code = mmAutoRoom; mmAutoRoom = null;
         mmJoinRoom(code);
